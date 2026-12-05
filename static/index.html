@@ -1,0 +1,214 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>CSUN Equipment Checkout</title>
+  <style>
+    :root { color-scheme: light; font-family: system-ui, sans-serif; }
+    body { margin: 0; background: #f4f7fa; color: #17212b; }
+    header { padding: 1.5rem 2rem; background: #12355b; color: white; }
+    main { max-width: 1180px; margin: 1.5rem auto; padding: 0 1rem 3rem; }
+    h1, h2 { margin-top: 0; }
+    h1 { margin-bottom: .25rem; font-size: 1.7rem; }
+    header p { margin: 0; color: #d9e8f3; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 1rem; }
+    .card { background: white; border: 1px solid #d6e1ea; border-radius: 8px; padding: 1rem; box-shadow: 0 2px 7px #12355b12; }
+    .wide { grid-column: 1 / -1; }
+    table { width: 100%; border-collapse: collapse; font-size: .9rem; }
+    th, td { padding: .55rem .45rem; border-bottom: 1px solid #e1e8ee; text-align: left; vertical-align: top; }
+    th { background: #eef3f7; color: #29445e; }
+    .table-wrap { overflow-x: auto; }
+    label { display: block; margin: .7rem 0 .25rem; font-weight: 650; }
+    select, input, button { width: 100%; box-sizing: border-box; padding: .6rem; border: 1px solid #b8c7d1; border-radius: 5px; font: inherit; }
+    button { margin-top: .9rem; background: #1d5d80; color: white; border-color: #1d5d80; cursor: pointer; font-weight: 650; }
+    button:hover { background: #164b68; }
+    button.secondary { width: auto; margin: 0 0 1rem; background: white; color: #1d5d80; }
+    button.small { width: auto; margin: 0; padding: .35rem .55rem; font-size: .8rem; }
+    .status { display: inline-block; padding: .2rem .45rem; border-radius: 99px; background: #e9f1f6; font-size: .8rem; white-space: nowrap; }
+    .overdue { color: #9b2c2c; font-weight: 700; }
+    #message { min-height: 1.4rem; margin: .8rem 0; font-weight: 650; }
+    .muted { color: #63788a; }
+    @media (max-width: 650px) { header { padding: 1.2rem 1rem; } main { margin-top: 1rem; } }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>CSUN Equipment Checkout</h1>
+    <p>Minimal inventory, checkout, return, and reservation dashboard</p>
+  </header>
+
+  <main>
+    <div id="message" role="status"></div>
+    <button class="secondary" id="refresh">Refresh data</button>
+
+    <div class="grid">
+      <section class="card">
+        <h2>New checkout</h2>
+        <form id="checkout-form">
+          <label for="borrower">Borrower</label>
+          <select id="borrower" required></select>
+
+          <label for="equipment">Available equipment</label>
+          <select id="equipment" required></select>
+
+          <label for="staff">Processed by</label>
+          <select id="staff" required></select>
+
+          <label for="due-date">Due date</label>
+          <input id="due-date" type="date" required>
+          <button type="submit">Create checkout</button>
+        </form>
+      </section>
+
+      <section class="card">
+        <h2>Equipment</h2>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Item</th><th>Category</th><th>Condition</th><th>Status</th></tr></thead>
+            <tbody id="equipment-table"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="card wide">
+        <h2>Active checkouts</h2>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Borrower</th><th>Equipment</th><th>Checked out</th><th>Due</th><th>Action</th></tr></thead>
+            <tbody id="checkout-table"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="card wide">
+        <h2>Reservations</h2>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Borrower</th><th>Equipment</th><th>Start</th><th>End</th><th>Status</th></tr></thead>
+            <tbody id="reservation-table"></tbody>
+          </table>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <script>
+    const $ = (id) => document.getElementById(id);
+    const message = (text, error = false) => {
+      $('message').textContent = text;
+      $('message').style.color = error ? '#9b2c2c' : '#1d5d80';
+    };
+    const esc = (value) => String(value ?? '').replace(/[&<>"']/g, (char) => ({
+      '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+    }[char]));
+    const api = async (url, options = {}) => {
+      const response = await fetch(url, options);
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(data.error || `Request failed (${response.status})`);
+      return data;
+    };
+    const displayDate = (value) => value ? new Date(`${value}T00:00:00`).toLocaleDateString() : '';
+
+    let equipment = [];
+
+    function renderEquipment() {
+      $('equipment-table').innerHTML = equipment.map((item) => `
+        <tr>
+          <td><strong>${esc(item.equipment_name)}</strong><br><span class="muted">${esc(item.asset_tag)}</span></td>
+          <td>${esc(item.category_name)}</td>
+          <td>${esc(item.equipment_condition)}</td>
+          <td><span class="status">${esc(item.availability_status)}</span></td>
+        </tr>`).join('') || '<tr><td colspan="4">No equipment found.</td></tr>';
+      const available = equipment.filter((item) => item.availability_status === 'Available');
+      $('equipment').innerHTML = available.map((item) =>
+        `<option value="${item.equipment_id}">${esc(item.equipment_name)} (${esc(item.asset_tag)})</option>`
+      ).join('');
+    }
+
+    function renderCheckouts(checkouts) {
+      $('checkout-table').innerHTML = checkouts.map((item) => `
+        <tr class="${item.is_overdue ? 'overdue' : ''}">
+          <td>${esc(item.borrower_name)}</td>
+          <td>${esc(item.equipment_name)}<br><span class="muted">${esc(item.asset_tag)}</span></td>
+          <td>${displayDate(item.checkout_date)}</td>
+          <td>${displayDate(item.due_date)}${item.is_overdue ? '<br>OVERDUE' : ''}</td>
+          <td><button class="small" onclick="returnCheckout(${item.checkout_id})">Return</button></td>
+        </tr>`).join('') || '<tr><td colspan="5">No active checkouts.</td></tr>';
+    }
+
+    function renderReservations(reservations) {
+      $('reservation-table').innerHTML = reservations.map((item) => `
+        <tr>
+          <td>${esc(item.borrower_name)}</td>
+          <td>${esc(item.equipment_name)}</td>
+          <td>${displayDate(item.requested_start)}</td>
+          <td>${displayDate(item.requested_end)}</td>
+          <td><span class="status">${esc(item.reservation_status)}</span></td>
+        </tr>`).join('') || '<tr><td colspan="5">No reservations found.</td></tr>';
+    }
+
+    async function loadAll() {
+      try {
+        message('Loading...');
+        const [equipmentData, borrowers, staff, checkouts, reservations] = await Promise.all([
+          api('/api/equipment'), api('/api/borrowers'), api('/api/staff'),
+          api('/api/checkouts'), api('/api/reservations')
+        ]);
+        equipment = equipmentData;
+        renderEquipment();
+        renderCheckouts(checkouts);
+        renderReservations(reservations);
+        $('borrower').innerHTML = borrowers.map((item) =>
+          `<option value="${item.borrower_id}">${esc(item.borrower_name)}</option>`).join('');
+        $('staff').innerHTML = staff.map((item) =>
+          `<option value="${item.staff_id}">${esc(item.staff_name)}</option>`).join('');
+        message('Ready.');
+      } catch (error) {
+        message(error.message, true);
+      }
+    }
+
+    async function returnCheckout(checkoutId) {
+      const condition = prompt('Return condition: Excellent, Good, Fair, or Damaged', 'Good');
+      if (!condition) return;
+      try {
+        await api(`/api/checkouts/${checkoutId}/return`, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ return_condition: condition })
+        });
+        await loadAll();
+      } catch (error) { message(error.message, true); }
+    }
+    window.returnCheckout = returnCheckout;
+
+    $('checkout-form').addEventListener('submit', async (event) => {
+      event.preventDefault();
+      try {
+        await api('/api/checkouts', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            borrower_id: Number($('borrower').value),
+            equipment_id: Number($('equipment').value),
+            staff_id: Number($('staff').value),
+            due_date: $('due-date').value
+          })
+        });
+        event.target.reset();
+        setDefaultDueDate();
+        await loadAll();
+      } catch (error) { message(error.message, true); }
+    });
+
+    function setDefaultDueDate() {
+      const date = new Date();
+      date.setDate(date.getDate() + 14);
+      $('due-date').value = date.toISOString().slice(0, 10);
+    }
+
+    $('refresh').addEventListener('click', loadAll);
+    setDefaultDueDate();
+    loadAll();
+  </script>
+</body>
+</html>
