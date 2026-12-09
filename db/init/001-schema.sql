@@ -1,6 +1,8 @@
 -- CSUN Campus Equipment Checkout and Inventory Management System
--- COMP 440 - Project Phase 3
+-- COMP 440 - Final Integrated Database System
 -- MySQL 8.0+
+-- App initialization script. Includes schema, sample data, indexes,
+-- demonstration queries, view, EXPLAIN, transaction, and validation checks.
 
 -- ================================================================
 -- 1. DATABASE SETUP
@@ -137,7 +139,20 @@ CREATE TABLE MAINTENANCE (
 );
 
 -- ================================================================
--- 3. SAMPLE DATA
+-- 3. INDEXES AND PHYSICAL DESIGN
+-- ================================================================
+
+-- Supports active-checkout lookups for a specific equipment item and
+-- ordering/filtering by return and due dates.
+CREATE INDEX idx_checkout_equipment_active
+    ON CHECKOUT (EquipmentID, ReturnDate, DueDate);
+
+-- Supports reservation overlap checks for one item across a requested date range.
+CREATE INDEX idx_reservation_equipment_dates
+    ON RESERVATION (EquipmentID, ReservationStatus, RequestedStart, RequestedEnd);
+
+-- ================================================================
+-- 4. SAMPLE DATA
 -- ================================================================
 
 INSERT INTO EQUIPMENT_CATEGORY
@@ -219,7 +234,7 @@ VALUES
     (7006, 2008, '2026-08-05', 'LED bulb replacement', 'Completed', '2026-08-06');
 
 -- ================================================================
--- 4. CORE DEMONSTRATION QUERIES
+-- 5. CORE DEMONSTRATION QUERIES
 -- ================================================================
 
 -- Query 1: Which equipment is currently available and in usable condition?
@@ -324,8 +339,109 @@ WHERE m.ServiceStatus IN ('Reported', 'In Progress')
   AND m.CompletionDate IS NULL
 ORDER BY m.ReportedDate;
 
+-- Query 7: Which borrowers have completed more than one checkout event?
+SELECT
+    b.BorrowerID,
+    CONCAT(b.FirstName, ' ', b.LastName) AS BorrowerName,
+    COUNT(c.CheckoutID) AS CheckoutCount
+FROM BORROWER AS b
+JOIN CHECKOUT AS c
+    ON c.BorrowerID = b.BorrowerID
+GROUP BY b.BorrowerID, b.FirstName, b.LastName
+HAVING COUNT(c.CheckoutID) > 1
+ORDER BY CheckoutCount DESC, BorrowerName;
+
+-- Query 8: Which items were returned in fair or damaged condition?
+SELECT
+    c.CheckoutID,
+    CONCAT(b.FirstName, ' ', b.LastName) AS BorrowerName,
+    e.EquipmentName,
+    c.ReturnDate,
+    c.ReturnCondition
+FROM CHECKOUT AS c
+JOIN BORROWER AS b
+    ON b.BorrowerID = c.BorrowerID
+JOIN EQUIPMENT AS e
+    ON e.EquipmentID = c.EquipmentID
+WHERE c.ReturnCondition IN ('Fair', 'Damaged')
+ORDER BY c.ReturnDate;
+
 -- ================================================================
--- 5. BASIC IMPLEMENTATION CHECKS
+-- 6. ADVANCED DATABASE FEATURE: VIEW
+-- ================================================================
+
+CREATE OR REPLACE VIEW V_ACTIVE_CHECKOUTS AS
+SELECT
+    c.CheckoutID,
+    c.BorrowerID,
+    CONCAT(b.FirstName, ' ', b.LastName) AS BorrowerName,
+    c.EquipmentID,
+    e.EquipmentName,
+    e.AssetTag,
+    c.CheckoutDate,
+    c.DueDate,
+    DATEDIFF(CURRENT_DATE, c.DueDate) AS DaysPastDue
+FROM CHECKOUT AS c
+JOIN BORROWER AS b ON b.BorrowerID = c.BorrowerID
+JOIN EQUIPMENT AS e ON e.EquipmentID = c.EquipmentID
+WHERE c.ReturnDate IS NULL;
+
+-- View demonstration: one reusable query for active loans and overdue days.
+SELECT *
+FROM V_ACTIVE_CHECKOUTS
+ORDER BY DueDate;
+
+-- ================================================================
+-- 7. QUERY PLAN DEMONSTRATION
+-- ================================================================
+
+-- The composite index should be considered for a specific equipment item's
+-- active-checkout lookup. Run this with EXPLAIN in MySQL Workbench.
+EXPLAIN
+SELECT CheckoutID, BorrowerID, CheckoutDate, DueDate
+FROM CHECKOUT
+WHERE EquipmentID = 2006
+  AND ReturnDate IS NULL
+ORDER BY DueDate;
+
+-- ================================================================
+-- 8. TRANSACTION AND CONCURRENCY DEMONSTRATION
+-- ================================================================
+
+-- The following transaction temporarily creates a checkout and updates the
+-- equipment status, then rolls both changes back so the sample database stays
+-- unchanged. In the real application, COMMIT would be used after both changes
+-- succeed. SELECT ... FOR UPDATE prevents two checkouts from claiming the
+-- same item at the same time.
+START TRANSACTION;
+
+SELECT AvailabilityStatus
+FROM EQUIPMENT
+WHERE EquipmentID = 2002
+FOR UPDATE;
+
+INSERT INTO CHECKOUT
+    (CheckoutID, BorrowerID, EquipmentID, StaffID, CheckoutDate, DueDate)
+VALUES
+    (5011, 1004, 2002, 3005, '2026-12-01', '2026-12-08');
+
+UPDATE EQUIPMENT
+SET AvailabilityStatus = 'Checked Out'
+WHERE EquipmentID = 2002;
+
+SELECT EquipmentID, AvailabilityStatus
+FROM EQUIPMENT
+WHERE EquipmentID = 2002;
+
+ROLLBACK;
+
+-- Confirm the rollback restored the original availability status.
+SELECT EquipmentID, AvailabilityStatus
+FROM EQUIPMENT
+WHERE EquipmentID = 2002;
+
+-- ================================================================
+-- 9. VALIDATION AND TESTING
 -- ================================================================
 
 -- Check 1: Every checkout has matching borrower, equipment, and staff rows.
@@ -377,4 +493,21 @@ SELECT
 -- INSERT INTO BORROWER VALUES (1099, 'Test', 'Duplicate', 'maya.patel@csun.edu', 'Student');
 -- Missing category should fail because of fk_equipment_category:
 -- INSERT INTO EQUIPMENT VALUES (2099, 'Invalid Equipment', 'BAD-9999', 999, 'Good', 'Available');
+
+-- Additional invalid cases to execute individually in MySQL Workbench:
+-- NOT NULL should fail because AssetTag is required:
+-- INSERT INTO EQUIPMENT
+--     (EquipmentID, EquipmentName, CategoryID, EquipmentCondition, AvailabilityStatus)
+-- VALUES (2098, 'Missing Asset Tag', 1, 'Good', 'Available');
+
+-- CHECK constraint should fail because DueDate is not after CheckoutDate:
+-- INSERT INTO CHECKOUT
+--     (CheckoutID, BorrowerID, EquipmentID, StaffID, CheckoutDate, DueDate)
+-- VALUES (5099, 1001, 2002, 3001, '2026-12-10', '2026-12-09');
+
+-- CHECK constraint should fail because an unfinished service record cannot
+-- have a completion date:
+-- INSERT INTO MAINTENANCE
+--     (MaintenanceID, EquipmentID, ReportedDate, IssueDescription, ServiceStatus, CompletionDate)
+-- VALUES (7099, 2002, '2026-12-01', 'Invalid test record', 'In Progress', '2026-12-02');
 
